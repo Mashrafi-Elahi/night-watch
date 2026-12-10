@@ -16,6 +16,13 @@ func NewHandler() http.Handler { return NewHandlerWith(engine.New()) }
 // NewHandlerWith serves the given engine.
 func NewHandlerWith(eng *engine.Engine) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			write(w, model.Err(404, "NOT_FOUND"))
+			return
+		}
+		write(w, model.Result{Status: 200, Body: []byte(index)})
+	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		write(w, model.Result{Status: 200, Body: []byte(`{"status":"ok"}`)})
 	})
@@ -38,6 +45,11 @@ func NewHandlerWith(eng *engine.Engine) http.Handler {
 	})
 	return mux
 }
+
+const index = `{"service":"night-watch","endpoints":[` +
+	`{"method":"GET","path":"/health","description":"liveness, returns {\"status\":\"ok\"}"},` +
+	`{"method":"POST","path":"/decide","description":"one event as JSON in, one decision as JSON out"}],` +
+	`"repo":"https://github.com/Mashrafi-Elahi/night-watch"}`
 
 func write(w http.ResponseWriter, r model.Result) {
 	w.Header().Set("Content-Type", "application/json")
