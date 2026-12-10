@@ -16,6 +16,9 @@ import (
 // CompileBudget is how long a ruleset compile may take (inside the 8 s limit).
 var CompileBudget = 6500 * time.Millisecond
 
+// MaxGapWait caps how long an event can wait behind a missing seq.
+var MaxGapWait = 5 * time.Second
+
 // SalvageBudget is how long a slow compile keeps going in the background.
 var SalvageBudget = 30 * time.Second
 
@@ -116,6 +119,7 @@ type Session struct {
 	history     []*model.Event
 	ruleset     *rules.Ruleset
 	rulesetSeq  int64
+	lastArrival time.Time
 }
 
 func (s *Session) applySalvage(cd compileDone) {
@@ -262,6 +266,7 @@ func (s *Session) arrive(req request) {
 		}()
 	}
 	s.parked[ev.Seq] = p
+	s.lastArrival = p.arrived
 }
 
 // advance processes everything that is ready in order and gives up gaps whose time ran out.
@@ -289,7 +294,14 @@ func (s *Session) advance() {
 				earliest = p.arrived
 			}
 		}
-		wait := time.Until(earliest.Add(s.gap))
+		// The missing seq is given up gap_timeout_ms after the latest arrival
+		// (events of one burst can be spread out by the network), but never
+		// later than MaxGapWait after the first event started waiting.
+		deadline := s.lastArrival.Add(s.gap)
+		if hard := earliest.Add(MaxGapWait); hard.Before(deadline) {
+			deadline = hard
+		}
+		wait := time.Until(deadline)
 		if wait > 0 {
 			s.timer.Reset(wait)
 			return
