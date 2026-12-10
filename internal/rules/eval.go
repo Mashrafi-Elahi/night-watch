@@ -24,6 +24,7 @@ type Rule struct {
 	ID       string
 	Priority int64
 	Enabled  bool
+	Broken   bool // could not be compiled: skipped
 	Text     string
 	When     Cond
 	Decision string
@@ -63,7 +64,7 @@ func Evaluate(rs *Ruleset, look Lookup) Outcome {
 	// facts: every fact read by any enabled rule, even if not reached.
 	for i := range rs.Rules {
 		r := &rs.Rules[i]
-		if !r.Enabled {
+		if !r.Enabled || r.Broken {
 			continue
 		}
 		collectFacts(&r.When, func(f string) {
@@ -82,7 +83,7 @@ func Evaluate(rs *Ruleset, look Lookup) Outcome {
 	var reasons []string
 	for i := range rs.Rules {
 		r := &rs.Rules[i]
-		if !r.Enabled || !eval(&r.When, look) {
+		if !r.Enabled || r.Broken || !eval(&r.When, look) {
 			continue
 		}
 		out.Matched = append(out.Matched, r.ID)

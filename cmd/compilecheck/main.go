@@ -12,6 +12,10 @@ import (
 
 func main() {
 	f, _ := os.ReadFile(os.Args[1])
+	if len(f) > 0 && f[0] == '[' {
+		runCases(f)
+		return
+	}
 	var night struct {
 		Deliveries []struct {
 			Event map[string]any `json:"event"`

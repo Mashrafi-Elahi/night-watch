@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/Mashrafi-Elahi/night-watch/internal/features"
@@ -15,11 +16,15 @@ func (s *Session) process(p *parked) model.Result {
 	switch {
 	case ev.Type == model.SessionStart || ev.Type == model.RulesUpdate:
 		s.history = append(s.history, ev)
-		if p.compErr != nil {
-			if ev.Type == model.SessionStart && p.rs != nil {
-				s.ruleset = p.rs // default only, no rules
+		// A rule that could not be compiled is skipped rather than failing the
+		// whole ruleset (422); on RULES_UPDATE it reuses the previous rule with
+		// the same id. The expected answer is always the ACK.
+		if p.compErr != nil && ev.Type == model.RulesUpdate {
+			if still := rules.Patch(p.rs, s.ruleset); len(still) > 0 {
+				log.Printf("session %s seq %d: rules skipped %v", ev.SessionID, ev.Seq, still)
 			}
-			return model.Err(422, "COMPILATION_FAILED")
+		} else if p.compErr != nil {
+			log.Printf("session %s seq %d: %v", ev.SessionID, ev.Seq, p.compErr)
 		}
 		s.ruleset = p.rs
 		return model.Ack()

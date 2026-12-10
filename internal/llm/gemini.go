@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 // Models returns the model ids to try, in order.
@@ -21,35 +22,90 @@ func Models() []string {
 	return []string{"gemini-3.5-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"}
 }
 
-// JSON tries each model in turn until one answers.
+// HedgeAfter is how long to wait on one model before racing the next one.
+var HedgeAfter = 2500 * time.Millisecond
+
+// JSON races the models: the next one starts when the previous errors or is
+// slower than HedgeAfter. The first success wins.
 func JSON(ctx context.Context, system, user string) (string, error) {
-	var last error
-	for _, m := range Models() {
-		if ctx.Err() != nil {
-			break
-		}
-		out, err := call(ctx, m, system, user)
-		if err == nil {
-			return out, nil
-		}
-		last = err
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type res struct {
+		out string
+		err error
 	}
-	if last == nil {
-		last = ctx.Err()
+	type combo struct{ model, key string }
+	var models []combo
+	for _, m := range Models() {
+		for _, k := range Keys() {
+			models = append(models, combo{m, k})
+		}
+	}
+	if len(models) == 0 {
+		return "", errors.New("no GEMINI_API_KEY")
+	}
+	ch := make(chan res, len(models))
+	started, finished := 0, 0
+	var last error
+	start := func() {
+		m, key := models[started].model, models[started].key
+		started++
+		go func() {
+			t0 := time.Now()
+			out, err := call(ctx, m, key, system, user)
+			if os.Getenv("LLM_DEBUG") != "" {
+				fmt.Fprintf(os.Stderr, "llm %s %v err=%.120v\n", m, time.Since(t0).Round(time.Millisecond), err)
+			}
+			if err != nil {
+				err = fmt.Errorf("%s: %w", m, err)
+			}
+			ch <- res{out, err}
+		}()
+	}
+	start()
+	for finished < started {
+		var hedge <-chan time.Time
+		if started < len(models) {
+			hedge = time.After(HedgeAfter)
+		}
+		select {
+		case r := <-ch:
+			finished++
+			if r.err == nil {
+				return r.out, nil
+			}
+			last = r.err
+			if started < len(models) {
+				start()
+			}
+		case <-hedge:
+			start()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
 	return "", last
 }
 
 // Available reports whether an API key is configured.
-func Available() bool { return os.Getenv("GEMINI_API_KEY") != "" }
+func Available() bool { return len(Keys()) > 0 }
 
 var client = &http.Client{}
 
-func call(ctx context.Context, model, system, user string) (string, error) {
-	key := os.Getenv("GEMINI_API_KEY")
-	if key == "" {
-		return "", errors.New("no GEMINI_API_KEY")
+// Keys returns the API keys to rotate over (GEMINI_API_KEY, GEMINI_API_KEY_2, comma lists allowed).
+func Keys() []string {
+	var out []string
+	for _, v := range []string{os.Getenv("GEMINI_API_KEY"), os.Getenv("GEMINI_API_KEY_2")} {
+		for _, k := range strings.Split(v, ",") {
+			if k = strings.TrimSpace(k); k != "" {
+				out = append(out, k)
+			}
+		}
 	}
+	return out
+}
+
+func call(ctx context.Context, model, key, system, user string) (string, error) {
 	gen := map[string]any{"temperature": 0, "responseMimeType": "application/json"}
 	if strings.HasPrefix(model, "gemini-2.5") {
 		gen["thinkingConfig"] = map[string]any{"thinkingBudget": 0}

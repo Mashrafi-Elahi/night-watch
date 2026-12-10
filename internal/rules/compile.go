@@ -81,7 +81,8 @@ func Header(raw map[string]any) *Ruleset {
 }
 
 // Compile turns a ruleset JSON object into a Ruleset. Only enabled rules are compiled.
-// On failure it returns the header (default + no rules) and an error.
+// Rules that cannot be compiled are marked Broken (skipped) and reported in the error;
+// the rest of the ruleset is still usable.
 func Compile(raw map[string]any, deadline time.Time) (*Ruleset, error) {
 	rs := Header(raw)
 	var todo []int
@@ -99,14 +100,20 @@ func Compile(raw map[string]any, deadline time.Time) (*Ruleset, error) {
 		}
 		todo = append(todo, i)
 	}
+	var failed []string
 	if len(todo) > 0 {
-		got := compileTexts(rs, todo, deadline)
+		key := ""
+		for _, i := range todo {
+			key += rs.Rules[i].ID + "\x00" + hash(rs.Rules[i].Text)
+		}
+		got := flight(key, func() map[string]compiled { return compileTexts(rs, todo, deadline) })
 		for _, i := range todo {
 			r := &rs.Rules[i]
 			c, ok := got[r.ID]
 			if !ok {
-				return &Ruleset{Version: rs.Version, DefaultDecision: rs.DefaultDecision, DefaultReason: rs.DefaultReason},
-					fmt.Errorf("could not compile rule %s", r.ID)
+				r.Broken = true
+				failed = append(failed, r.ID)
+				continue
 			}
 			apply(r, c)
 			cacheMu.Lock()
@@ -115,7 +122,39 @@ func Compile(raw map[string]any, deadline time.Time) (*Ruleset, error) {
 		}
 	}
 	// Disabled rules are kept (skipped by Evaluate) but never compiled.
+	if len(failed) > 0 {
+		return rs, fmt.Errorf("could not compile rules %v", failed)
+	}
 	return rs, nil
+}
+
+var (
+	flightMu sync.Mutex
+	flights  = map[string]*flightCall{}
+)
+
+type flightCall struct {
+	done chan struct{}
+	res  map[string]compiled
+}
+
+// flight runs fn once for concurrent callers with the same key.
+func flight(key string, fn func() map[string]compiled) map[string]compiled {
+	flightMu.Lock()
+	if c, ok := flights[key]; ok {
+		flightMu.Unlock()
+		<-c.done
+		return c.res
+	}
+	c := &flightCall{done: make(chan struct{})}
+	flights[key] = c
+	flightMu.Unlock()
+	c.res = fn()
+	close(c.done)
+	flightMu.Lock()
+	delete(flights, key)
+	flightMu.Unlock()
+	return c.res
 }
 
 func apply(r *Rule, c compiled) {
@@ -142,7 +181,7 @@ func compileTexts(rs *Ruleset, idx []int, deadline time.Time) map[string]compile
 			break
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), left-300*time.Millisecond)
-		res, err := askLLM(ctx, rs, pending, feedback)
+		res, err := askChunks(ctx, rs, pending, feedback)
 		cancel()
 		if err != nil {
 			log.Printf("compile attempt %d: %v", attempt, err)
@@ -184,6 +223,40 @@ func compileTexts(rs *Ruleset, idx []int, deadline time.Time) map[string]compile
 		}
 	}
 	return out
+}
+
+// askChunks splits the rules into chunks of 3 and asks for them in parallel.
+func askChunks(ctx context.Context, rs *Ruleset, idx []int, feedback map[string]string) (map[string]llmRule, error) {
+	const size = 5
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	out := map[string]llmRule{}
+	var lastErr error
+	for start := 0; start < len(idx); start += size {
+		end := start + size
+		if end > len(idx) {
+			end = len(idx)
+		}
+		wg.Add(1)
+		go func(part []int) {
+			defer wg.Done()
+			res, err := askLLM(ctx, rs, part, feedback)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				lastErr = err
+				return
+			}
+			for k, v := range res {
+				out[k] = v
+			}
+		}(idx[start:end])
+	}
+	wg.Wait()
+	if len(out) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	return out, nil
 }
 
 func askLLM(ctx context.Context, rs *Ruleset, idx []int, feedback map[string]string) (map[string]llmRule, error) {
@@ -421,4 +494,41 @@ func Seed(text, whenJSON, decision, reason string, freeze, stop bool) error {
 	cache[hash(text)] = compiled{When: w, Decision: decision, Reason: reason, Freeze: freeze, Stop: stop}
 	cacheMu.Unlock()
 	return nil
+}
+
+// Patch fills broken rules from a previous ruleset's rule with the same id:
+// its condition, with the outcome read from the new text. Returns ids still broken.
+func Patch(rs, prev *Ruleset) []string {
+	var still []string
+	for i := range rs.Rules {
+		r := &rs.Rules[i]
+		if !r.Broken {
+			continue
+		}
+		done := false
+		if prev != nil {
+			for _, p := range prev.Rules {
+				if p.ID == r.ID && p.Enabled && !p.Broken {
+					o := Outcome1(r.Text)
+					r.When, r.Decision, r.Reason, r.Freeze, r.Stop = p.When, p.Decision, p.Reason, p.Freeze, p.Stop
+					if o.Decision != "" {
+						r.Decision = o.Decision
+					}
+					if o.Reason != "" {
+						r.Reason = o.Reason
+					}
+					r.Freeze = o.Freeze && r.Decision == "DECLINE"
+					if o.StopKnown {
+						r.Stop = o.Stop
+					}
+					r.Broken, done = false, true
+					break
+				}
+			}
+		}
+		if !done {
+			still = append(still, r.ID)
+		}
+	}
+	return still
 }
