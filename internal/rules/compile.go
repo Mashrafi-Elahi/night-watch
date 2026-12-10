@@ -404,3 +404,21 @@ func Verify(text string, when *Cond) []string {
 
 // ErrNoRules is returned when nothing could compile a rule.
 var ErrNoRules = errors.New("compile failed")
+
+// Seed puts a known compiled rule in the cache (tests and warm-up).
+func Seed(text, whenJSON, decision, reason string, freeze, stop bool) error {
+	dec := json.NewDecoder(strings.NewReader(whenJSON))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return err
+	}
+	w, ok := ParseCond(v)
+	if !ok {
+		return errors.New("bad condition")
+	}
+	cacheMu.Lock()
+	cache[hash(text)] = compiled{When: w, Decision: decision, Reason: reason, Freeze: freeze, Stop: stop}
+	cacheMu.Unlock()
+	return nil
+}
