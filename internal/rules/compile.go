@@ -1,0 +1,406 @@
+package rules
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Mashrafi-Elahi/night-watch/internal/features"
+	"github.com/Mashrafi-Elahi/night-watch/internal/llm"
+)
+
+//go:embed spec_excerpt.txt
+var specExcerpt string
+
+// IsKeyword reports whether f is a built-in fact or feature keyword.
+func IsKeyword(f string) bool { return features.Known(f) }
+
+// compiled is the cached meaning of one rule text.
+type compiled struct {
+	When     Cond
+	Decision string
+	Reason   string
+	Freeze   bool
+	Stop     bool
+}
+
+var (
+	cacheMu sync.Mutex
+	cache   = map[string]compiled{}
+)
+
+func hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+// Header parses the JSON parts of a ruleset (version, default, rules) without compiling texts.
+func Header(raw map[string]any) *Ruleset {
+	rs := &Ruleset{}
+	rs.Version, _ = raw["version"].(string)
+	if d, ok := raw["default"].(map[string]any); ok {
+		rs.DefaultDecision, _ = d["decision"].(string)
+		rs.DefaultReason, _ = d["reason"].(string)
+	}
+	if rs.DefaultDecision == "" {
+		rs.DefaultDecision = "APPROVE"
+	}
+	if rs.DefaultReason == "" {
+		rs.DefaultReason = "NONE"
+	}
+	arr, _ := raw["rules"].([]any)
+	for _, x := range arr {
+		m, ok := x.(map[string]any)
+		if !ok {
+			continue
+		}
+		r := Rule{}
+		r.ID, _ = m["id"].(string)
+		if p, ok := m["priority"].(json.Number); ok {
+			r.Priority, _ = p.Int64()
+		}
+		r.Enabled, _ = m["enabled"].(bool)
+		r.Text, _ = m["text"].(string)
+		rs.Rules = append(rs.Rules, r)
+	}
+	sort.SliceStable(rs.Rules, func(i, j int) bool {
+		if rs.Rules[i].Priority != rs.Rules[j].Priority {
+			return rs.Rules[i].Priority < rs.Rules[j].Priority
+		}
+		return rs.Rules[i].ID < rs.Rules[j].ID
+	})
+	return rs
+}
+
+// Compile turns a ruleset JSON object into a Ruleset. Only enabled rules are compiled.
+// On failure it returns the header (default + no rules) and an error.
+func Compile(raw map[string]any, deadline time.Time) (*Ruleset, error) {
+	rs := Header(raw)
+	var todo []int
+	for i := range rs.Rules {
+		r := &rs.Rules[i]
+		if !r.Enabled {
+			continue
+		}
+		cacheMu.Lock()
+		c, ok := cache[hash(r.Text)]
+		cacheMu.Unlock()
+		if ok {
+			apply(r, c)
+			continue
+		}
+		todo = append(todo, i)
+	}
+	if len(todo) > 0 {
+		got := compileTexts(rs, todo, deadline)
+		for _, i := range todo {
+			r := &rs.Rules[i]
+			c, ok := got[r.ID]
+			if !ok {
+				return &Ruleset{Version: rs.Version, DefaultDecision: rs.DefaultDecision, DefaultReason: rs.DefaultReason},
+					fmt.Errorf("could not compile rule %s", r.ID)
+			}
+			apply(r, c)
+			cacheMu.Lock()
+			cache[hash(r.Text)] = c
+			cacheMu.Unlock()
+		}
+	}
+	// Disabled rules are kept (skipped by Evaluate) but never compiled.
+	return rs, nil
+}
+
+func apply(r *Rule, c compiled) {
+	r.When, r.Decision, r.Reason, r.Freeze, r.Stop = c.When, c.Decision, c.Reason, c.Freeze, c.Stop
+}
+
+type llmRule struct {
+	ID       string          `json:"id"`
+	When     json.RawMessage `json:"when"`
+	Decision string          `json:"decision"`
+	Reason   string          `json:"reason"`
+	Freeze   bool            `json:"freeze"`
+	Stop     bool            `json:"stop"`
+}
+
+// compileTexts asks the LLM for the listed rules, verifies, retries once with feedback.
+func compileTexts(rs *Ruleset, idx []int, deadline time.Time) map[string]compiled {
+	out := map[string]compiled{}
+	pending := idx
+	feedback := map[string]string{}
+	for attempt := 0; attempt < 2 && len(pending) > 0; attempt++ {
+		left := time.Until(deadline)
+		if left < 1500*time.Millisecond {
+			break
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), left-300*time.Millisecond)
+		res, err := askLLM(ctx, rs, pending, feedback)
+		cancel()
+		if err != nil {
+			log.Printf("compile attempt %d: %v", attempt, err)
+			continue
+		}
+		var next []int
+		for _, i := range pending {
+			r := &rs.Rules[i]
+			lr, ok := res[r.ID]
+			if !ok {
+				next = append(next, i)
+				continue
+			}
+			c, problems := build(r.Text, lr)
+			if c == nil {
+				next = append(next, i)
+				feedback[r.ID] = strings.Join(problems, "; ")
+				continue
+			}
+			if len(problems) > 0 && attempt == 0 {
+				// keep as fallback but retry once
+				out[r.ID] = *c
+				feedback[r.ID] = strings.Join(problems, "; ")
+				next = append(next, i)
+				continue
+			}
+			out[r.ID] = *c
+		}
+		pending = next
+	}
+	// Lexicon fallback for anything still missing.
+	for _, i := range pending {
+		r := &rs.Rules[i]
+		if _, ok := out[r.ID]; ok {
+			continue
+		}
+		if c, ok := Lexicon(r.Text); ok {
+			out[r.ID] = c
+		}
+	}
+	return out
+}
+
+func askLLM(ctx context.Context, rs *Ruleset, idx []int, feedback map[string]string) (map[string]llmRule, error) {
+	type item struct {
+		ID       string `json:"id"`
+		Text     string `json:"text"`
+		Feedback string `json:"previous_attempt_problems,omitempty"`
+	}
+	var items []item
+	for _, i := range idx {
+		r := rs.Rules[i]
+		items = append(items, item{r.ID, r.Text, feedback[r.ID]})
+	}
+	b, _ := json.MarshalIndent(items, "", " ")
+	txt, err := llm.JSON(ctx, systemPrompt, "Compile these rules. Answer with {\"rules\":[...]} only.\n"+string(b))
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Rules []llmRule `json:"rules"`
+	}
+	if err := json.Unmarshal([]byte(txt), &resp); err != nil {
+		return nil, err
+	}
+	m := map[string]llmRule{}
+	for _, r := range resp.Rules {
+		m[r.ID] = r
+	}
+	return m, nil
+}
+
+// build parses the LLM tree, overrides the outcome with the deterministic reading,
+// and verifies. Returns nil if unusable; problems lists verifier complaints.
+func build(text string, lr llmRule) (*compiled, []string) {
+	dec := json.NewDecoder(bytes.NewReader(lr.When))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, []string{"when is not JSON"}
+	}
+	when, ok := ParseCond(v)
+	if !ok {
+		return nil, []string{"when is not a valid condition tree"}
+	}
+	c := &compiled{When: when, Decision: lr.Decision, Reason: lr.Reason, Freeze: lr.Freeze, Stop: lr.Stop}
+	o := Outcome1(text)
+	if o.Decision != "" {
+		c.Decision = o.Decision
+	}
+	if o.Reason != "" {
+		c.Reason = o.Reason
+	}
+	c.Freeze = o.Freeze
+	if o.StopKnown {
+		c.Stop = o.Stop
+	}
+	if severity[c.Decision] == 0 && c.Decision != "APPROVE" {
+		return nil, []string{"bad decision"}
+	}
+	if c.Decision != "DECLINE" {
+		c.Freeze = false
+	}
+	return c, Verify(text, &c.When)
+}
+
+// ---- deterministic outcome ----
+
+// OutcomeWords is the deterministic reading of a rule's outcome.
+type OutcomeWords struct {
+	Decision  string
+	Reason    string
+	Freeze    bool
+	Stop      bool
+	StopKnown bool
+}
+
+var (
+	quotedRe   = regexp.MustCompile(`"[^"]*"|“[^”]*”`)
+	decisionRe = regexp.MustCompile(`\b(approve|hold|decline)\b`)
+	reasons    = []struct{ phrase, code string }{
+		{"account takeover", "ACCOUNT_TAKEOVER"}, {"mule activity", "MULE_ACTIVITY"},
+		{"social engineering scam", "SOCIAL_ENGINEERING_SCAM"}, {"card testing", "CARD_TESTING"},
+		{"dormant reactivation", "DORMANT_REACTIVATION"}, {"no fraud reason", "NONE"},
+	}
+)
+
+func plain(text string) string {
+	t := quotedRe.ReplaceAllString(text, " ")
+	t = strings.NewReplacer("’", "'", "‘", "'").Replace(t)
+	return strings.ToLower(t)
+}
+
+// Outcome1 reads decision, reason, freeze and stop from the fixed outcome words.
+func Outcome1(text string) OutcomeWords {
+	t := plain(text)
+	var o OutcomeWords
+	ds := map[string]bool{}
+	for _, m := range decisionRe.FindAllString(t, -1) {
+		ds[m] = true
+	}
+	if len(ds) == 1 {
+		for d := range ds {
+			o.Decision = strings.ToUpper(d)
+		}
+	}
+	found := ""
+	n := 0
+	for _, r := range reasons {
+		if strings.Contains(t, r.phrase) {
+			found = r.code
+			n++
+		}
+	}
+	if n == 1 {
+		o.Reason = found
+	}
+	o.Freeze = strings.Contains(t, "freeze the account") || regexp.MustCompile(`\bfreez(e|ing)\b`).MatchString(t)
+	if strings.Contains(t, "further rules") {
+		o.Stop, o.StopKnown = true, true
+	} else if strings.Contains(t, "keep checking") {
+		o.Stop, o.StopKnown = false, true
+	}
+	return o
+}
+
+// ---- verifier ----
+
+var (
+	numRe    = regexp.MustCompile(`\d+`)
+	windowRe = regexp.MustCompile(`_(\d+)m(_inc)?$`)
+	fixedNum = map[string][]string{"f.dev_big_60m": {"10000"}, "f.small_card_10m": {"100"}}
+)
+
+// Verify checks that numbers and quoted strings in the text match the tree.
+func Verify(text string, when *Cond) []string {
+	var problems []string
+	treeNums := map[string]bool{}
+	consumed := map[string]bool{}
+	treeStrs := map[string]bool{}
+	var walk func(c *Cond)
+	addVal := func(v any) {
+		switch t := v.(type) {
+		case int64:
+			if t < 0 {
+				t = -t
+			}
+			treeNums[fmt.Sprint(t)] = true
+		case string:
+			treeStrs[t] = true
+			for _, d := range numRe.FindAllString(t, -1) {
+				consumed[d] = true
+			}
+		}
+	}
+	walk = func(c *Cond) {
+		switch c.kind {
+		case 'a':
+			for i := range c.All {
+				walk(&c.All[i])
+			}
+		case 'o':
+			for i := range c.Any {
+				walk(&c.Any[i])
+			}
+		case 'n':
+			walk(c.Not)
+		case 'l':
+			if m := windowRe.FindStringSubmatch(c.Fact); m != nil {
+				consumed[m[1]] = true
+			}
+			for _, n := range fixedNum[c.Fact] {
+				consumed[n] = true
+			}
+			if !IsKeyword(c.Fact) && !strings.HasPrefix(c.Fact, "event.") && !strings.HasPrefix(c.Fact, "undefined.") {
+				problems = append(problems, fmt.Sprintf("fact %q is not a keyword of the table (use undefined.<name> only if the text names something the table does not define)", c.Fact))
+			}
+			if c.Op == "is_missing" {
+				return
+			}
+			if arr, ok := c.Value.([]any); ok {
+				for _, e := range arr {
+					addVal(e)
+				}
+			} else {
+				addVal(c.Value)
+			}
+		}
+	}
+	walk(when)
+	// quoted strings in text must be values in the tree
+	for _, q := range quotedRe.FindAllString(text, -1) {
+		s := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(q, "“"), "\""), "\"")
+		s = strings.TrimSuffix(s, "”")
+		if !treeStrs[s] {
+			problems = append(problems, fmt.Sprintf("quoted value %q from the text is not a string value in the tree", s))
+		}
+		for _, d := range numRe.FindAllString(s, -1) {
+			consumed[d] = true
+		}
+	}
+	textNums := map[string]bool{}
+	for _, d := range numRe.FindAllString(quotedRe.ReplaceAllString(text, " "), -1) {
+		textNums[d] = true
+	}
+	for n := range treeNums {
+		if !textNums[n] && !consumed[n] {
+			problems = append(problems, fmt.Sprintf("number %s is in the tree but not in the text", n))
+		}
+	}
+	for n := range textNums {
+		if !treeNums[n] && !consumed[n] {
+			problems = append(problems, fmt.Sprintf("number %s from the text is not used in the tree (as a value or a feature window)", n))
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+// ErrNoRules is returned when nothing could compile a rule.
+var ErrNoRules = errors.New("compile failed")

@@ -1,27 +1,46 @@
+// Package api is the HTTP layer: /health and /decide.
 package api
 
 import (
-	"encoding/json"
+	"io"
 	"net/http"
+
+	"github.com/Mashrafi-Elahi/night-watch/internal/engine"
+	"github.com/Mashrafi-Elahi/night-watch/internal/model"
+	"github.com/Mashrafi-Elahi/night-watch/internal/validate"
 )
 
-// NewHandler returns the HTTP handler for /health and /decide.
-func NewHandler() http.Handler {
+// NewHandler returns the HTTP handler with a fresh engine.
+func NewHandler() http.Handler { return NewHandlerWith(engine.New()) }
+
+// NewHandlerWith serves the given engine.
+func NewHandlerWith(eng *engine.Engine) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		write(w, model.Result{Status: 200, Body: []byte(`{"status":"ok"}`)})
 	})
 	mux.HandleFunc("/decide", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"decision": "ACK", "reason_codes": []string{"NONE"},
-			"matched_rules": []string{}, "actions": []any{},
-		})
+		if r.Method != http.MethodPost {
+			write(w, model.Err(405, "METHOD_NOT_ALLOWED"))
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		if err != nil {
+			write(w, model.Err(400, validate.Malformed))
+			return
+		}
+		ev, code := validate.Parse(body)
+		if code != "" {
+			write(w, model.Err(400, code))
+			return
+		}
+		write(w, eng.Submit(ev))
 	})
 	return mux
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
+func write(w http.ResponseWriter, r model.Result) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	w.WriteHeader(r.Status)
+	_, _ = w.Write(r.Body)
 }
