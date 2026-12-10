@@ -4,6 +4,8 @@ A real-time fraud rule engine for Byte City Bank (RUET CSE Fest 2K27, Byte City 
 
 **Live:** https://night-watch-production-7238ec73.up.railway.app (`GET /health`, `POST /decide`)
 
+**Video and submission files:** https://drive.google.com/drive/folders/1Q4Ow83WvuLG_ha0kvLHhnk3dWfCF_jXm?usp=drive_link
+
 ## Run
 
 ```bash
