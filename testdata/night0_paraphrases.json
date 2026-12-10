@@ -1,0 +1,498 @@
+[
+ {
+  "id": "P-A-00",
+  "text": "When all of these are true: the customer's latest SIM swap was 60 minutes ago or less, this is a transfer to a payee the customer has never paid before, and either the amount is 50000 Taka or more or the account made 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 minutes before this one, decline it as an account takeover, freeze the account, and don't check any further rules.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     },
+     {
+      "fact": "counterparty.is_new",
+      "op": "eq",
+      "value": true
+     },
+     {
+      "any": [
+       {
+        "fact": "event.amount",
+        "op": "gte",
+        "value": 50000
+       },
+       {
+        "fact": "f.out_count_10m",
+        "op": "gte",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "decision": "DECLINE",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": true,
+   "stop": true
+  }
+ },
+ {
+  "id": "P-A-01",
+  "text": "Decline it as an account takeover, freeze the account, and don't check any further rules when three things hold: the customer's SIM was swapped no more than 60 minutes ago, it is a transfer to a payee this customer has never paid before, and either the amount is at least 50000 Taka or this account made at least 1 outgoing payment (a transfer, MFS cash-out, card payment or bill payment) in the 10 minutes before this one.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     },
+     {
+      "fact": "counterparty.is_new",
+      "op": "eq",
+      "value": true
+     },
+     {
+      "any": [
+       {
+        "fact": "event.amount",
+        "op": "gte",
+        "value": 50000
+       },
+       {
+        "fact": "f.out_count_10m",
+        "op": "gte",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "decision": "DECLINE",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": true,
+   "stop": true
+  }
+ },
+ {
+  "id": "P-A-02",
+  "text": "Decline it as an account takeover and freeze the account if all of these are met: it is a transfer to a payee the customer has never paid before, the customer's latest SIM swap was 60 minutes ago or less, and any one of these is true: the account has sent at least 1 outgoing payment (a transfer, MFS cash-out, card payment or bill payment) in the 10 minutes before this one, or the amount is 50000 Taka or more. When that matches, don't check any further rules.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     },
+     {
+      "fact": "counterparty.is_new",
+      "op": "eq",
+      "value": true
+     },
+     {
+      "any": [
+       {
+        "fact": "event.amount",
+        "op": "gte",
+        "value": 50000
+       },
+       {
+        "fact": "f.out_count_10m",
+        "op": "gte",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "decision": "DECLINE",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": true,
+   "stop": true
+  }
+ },
+ {
+  "id": "P-A-03",
+  "text": "Three things must all be true: the customer's SIM was swapped no more than 60 minutes ago, this is a transfer to a payee they have never paid before, and either the amount is 50000 Taka or more or the same account made at least 1 outgoing payment (a transfer, MFS cash-out, card payment or bill payment) in the 10 minutes before this one. If so, decline it as an account takeover, freeze the account, and don't check any further rules.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     },
+     {
+      "fact": "counterparty.is_new",
+      "op": "eq",
+      "value": true
+     },
+     {
+      "any": [
+       {
+        "fact": "event.amount",
+        "op": "gte",
+        "value": 50000
+       },
+       {
+        "fact": "f.out_count_10m",
+        "op": "gte",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "decision": "DECLINE",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": true,
+   "stop": true
+  }
+ },
+ {
+  "id": "P-A-04",
+  "text": "If both this is a transfer to a payee the customer has never paid before and the customer's latest SIM swap was no more than 60 minutes ago, and on top of both of those either the account made 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 minutes before this one or the amount is at least 50000 Taka, then decline it as an account takeover, freeze the account, and don't check any further rules.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     },
+     {
+      "fact": "counterparty.is_new",
+      "op": "eq",
+      "value": true
+     },
+     {
+      "any": [
+       {
+        "fact": "event.amount",
+        "op": "gte",
+        "value": 50000
+       },
+       {
+        "fact": "f.out_count_10m",
+        "op": "gte",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "decision": "DECLINE",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": true,
+   "stop": true
+  }
+ },
+ {
+  "id": "P-A-05",
+  "text": "Decline it as an account takeover and freeze the account whenever all of these apply: the customer's latest SIM swap was 60 minutes ago or less, the event is a transfer to a payee the customer has never paid before, and either the amount is at least 50000 Taka or the same account sent 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 minutes before this one. Once matched, don't check any further rules.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     },
+     {
+      "fact": "counterparty.is_new",
+      "op": "eq",
+      "value": true
+     },
+     {
+      "any": [
+       {
+        "fact": "event.amount",
+        "op": "gte",
+        "value": 50000
+       },
+       {
+        "fact": "f.out_count_10m",
+        "op": "gte",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "decision": "DECLINE",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": true,
+   "stop": true
+  }
+ },
+ {
+  "id": "P-A-06",
+  "text": "Decline it as an account takeover, freeze the account, and don't check any further rules if all of these are true: the customer's SIM was swapped no more than 60 minutes ago, it is a transfer to a payee the customer has never paid before, and any one of these holds: the amount is at least 50000 Taka, or the account made at least 1 outgoing payment (a transfer, MFS cash-out, card payment or bill payment) in the 10 minutes before this one.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     },
+     {
+      "fact": "counterparty.is_new",
+      "op": "eq",
+      "value": true
+     },
+     {
+      "any": [
+       {
+        "fact": "event.amount",
+        "op": "gte",
+        "value": 50000
+       },
+       {
+        "fact": "f.out_count_10m",
+        "op": "gte",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "decision": "DECLINE",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": true,
+   "stop": true
+  }
+ },
+ {
+  "id": "P-A-07",
+  "text": "Three things must come together: it is a transfer to a payee the customer has never paid before, the customer's latest SIM swap was no more than 60 minutes ago, and either the account made 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 minutes before this one or the amount is 50000 Taka or more. When they do, decline it as an account takeover, freeze the account, and don't check any further rules.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     },
+     {
+      "fact": "counterparty.is_new",
+      "op": "eq",
+      "value": true
+     },
+     {
+      "any": [
+       {
+        "fact": "event.amount",
+        "op": "gte",
+        "value": 50000
+       },
+       {
+        "fact": "f.out_count_10m",
+        "op": "gte",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "decision": "DECLINE",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": true,
+   "stop": true
+  }
+ },
+ {
+  "id": "P-B-08",
+  "text": "If both the customer failed to log in 2 or more times in the 45 minutes before this event and their latest SIM swap was 60 minutes ago or less, hold it for the analysts as an account takeover, and keep checking the rest.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.failed_logins_45m",
+      "op": "gte",
+      "value": 2
+     },
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     }
+    ]
+   },
+   "decision": "HOLD",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": false,
+   "stop": false
+  }
+ },
+ {
+  "id": "P-B-09",
+  "text": "Hold it for the analysts as an account takeover and keep checking the rest when both the customer has failed to log in at least 2 times in the 45 minutes before this event and their SIM was swapped no more than 60 minutes ago.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.failed_logins_45m",
+      "op": "gte",
+      "value": 2
+     },
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     }
+    ]
+   },
+   "decision": "HOLD",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": false,
+   "stop": false
+  }
+ },
+ {
+  "id": "P-B-10",
+  "text": "Hold it for the analysts as an account takeover if all of these are true: the customer's SIM was swapped no more than 60 minutes ago, and the customer failed to log in 2 or more times in the 45 minutes before this event. After that, keep checking the rest.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.failed_logins_45m",
+      "op": "gte",
+      "value": 2
+     },
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     }
+    ]
+   },
+   "decision": "HOLD",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": false,
+   "stop": false
+  }
+ },
+ {
+  "id": "P-B-11",
+  "text": "Check whether both the customer's latest SIM swap was 60 minutes ago or less and the customer failed to log in at least 2 times in the 45 minutes before this event. If so, hold it for the analysts as an account takeover, and keep checking the rest.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.failed_logins_45m",
+      "op": "gte",
+      "value": 2
+     },
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     }
+    ]
+   },
+   "decision": "HOLD",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": false,
+   "stop": false
+  }
+ },
+ {
+  "id": "P-B-12",
+  "text": "Hold it for the analysts as an account takeover, and keep checking the rest, whenever both of these are true: the customer failed to log in 2 or more times in the 45 minutes before this event, and their latest SIM swap was no more than 60 minutes ago.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.failed_logins_45m",
+      "op": "gte",
+      "value": 2
+     },
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     }
+    ]
+   },
+   "decision": "HOLD",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": false,
+   "stop": false
+  }
+ },
+ {
+  "id": "P-B-13",
+  "text": "All of these must hold: the customer has failed to log in at least 2 times in the 45 minutes before this event, and their SIM was swapped no more than 60 minutes ago. When that happens, hold it for the analysts as an account takeover, and keep checking the rest.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.failed_logins_45m",
+      "op": "gte",
+      "value": 2
+     },
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     }
+    ]
+   },
+   "decision": "HOLD",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": false,
+   "stop": false
+  }
+ },
+ {
+  "id": "P-B-14",
+  "text": "When both the customer's SIM was swapped 60 minutes ago or less and they failed to log in at least 2 times in the 45 minutes before this event, hold it for the analysts as an account takeover, and keep checking the rest.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.failed_logins_45m",
+      "op": "gte",
+      "value": 2
+     },
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     }
+    ]
+   },
+   "decision": "HOLD",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": false,
+   "stop": false
+  }
+ },
+ {
+  "id": "P-B-15",
+  "text": "Hold it for the analysts as an account takeover when both the customer failed to log in 2 or more times in the 45 minutes before this event and their latest SIM swap was 60 minutes ago or less. Keep checking the rest.",
+  "expected": {
+   "when": {
+    "all": [
+     {
+      "fact": "f.failed_logins_45m",
+      "op": "gte",
+      "value": 2
+     },
+     {
+      "fact": "f.mins_since_sim_swap",
+      "op": "lte",
+      "value": 60
+     }
+    ]
+   },
+   "decision": "HOLD",
+   "reason": "ACCOUNT_TAKEOVER",
+   "freeze": false,
+   "stop": false
+  }
+ }
+]
