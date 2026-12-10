@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand"
 	"regexp"
 	"sort"
 	"strings"
@@ -181,7 +182,7 @@ func compileTexts(rs *Ruleset, idx []int, deadline time.Time) map[string]compile
 			break
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), left-300*time.Millisecond)
-		res, err := askChunks(ctx, rs, pending, feedback)
+		res, err := askFn(ctx, rs, pending, feedback)
 		cancel()
 		if err != nil {
 			log.Printf("compile attempt %d: %v", attempt, err)
@@ -224,6 +225,9 @@ func compileTexts(rs *Ruleset, idx []int, deadline time.Time) map[string]compile
 	}
 	return out
 }
+
+// askFn is the LLM call; tests replace it.
+var askFn = askChunks
 
 // askChunks splits the rules into chunks of 3 and asks for them in parallel.
 func askChunks(ctx context.Context, rs *Ruleset, idx []int, feedback map[string]string) (map[string]llmRule, error) {
@@ -547,28 +551,69 @@ func BrokenRules(rs *Ruleset) []Pending {
 	return out
 }
 
-// Salvage keeps compiling rules in the background (up to d) and returns the
-// compiled rules it managed, keyed by id. Results are also cached.
+// Salvage keeps compiling rules in the background for up to d and returns the
+// rules it managed, keyed by id. It checks the cache first (another night may
+// have compiled the same text) and waits 5-10 s between failed rounds so
+// per-minute quota windows can reset. Results are cached.
 func Salvage(ps []Pending, d time.Duration) map[string]Rule {
-	rs := &Ruleset{}
-	var idx []int
-	for i, p := range ps {
-		rs.Rules = append(rs.Rules, Rule{ID: p.ID, Text: p.Text, Enabled: true})
-		idx = append(idx, i)
-	}
-	got := compileTexts(rs, idx, time.Now().Add(d))
 	out := map[string]Rule{}
-	for _, p := range ps {
-		c, ok := got[p.ID]
-		if !ok {
-			continue
+	end := time.Now().Add(d)
+	for round := 0; len(ps) > 0 && time.Now().Before(end); round++ {
+		var left []Pending
+		for _, p := range ps {
+			if c, ok := cached(p.Text); ok {
+				r := Rule{ID: p.ID, Text: p.Text, Enabled: true}
+				apply(&r, c)
+				out[p.ID] = r
+			} else {
+				left = append(left, p)
+			}
 		}
-		cacheMu.Lock()
-		cache[hash(p.Text)] = c
-		cacheMu.Unlock()
-		r := Rule{ID: p.ID, Text: p.Text, Enabled: true}
-		apply(&r, c)
-		out[p.ID] = r
+		ps = left
+		if len(ps) == 0 {
+			break
+		}
+		if round > 0 {
+			time.Sleep(SalvagePause + time.Duration(rand.Int63n(int64(SalvagePause))))
+		}
+		rs := &Ruleset{}
+		var idx []int
+		for i, p := range ps {
+			rs.Rules = append(rs.Rules, Rule{ID: p.ID, Text: p.Text, Enabled: true})
+			idx = append(idx, i)
+		}
+		got := compileTexts(rs, idx, time.Now().Add(7*time.Second))
+		for _, p := range ps {
+			if c, ok := got[p.ID]; ok {
+				cacheMu.Lock()
+				cache[hash(p.Text)] = c
+				cacheMu.Unlock()
+			}
+		}
 	}
 	return out
+}
+
+// SalvagePause is the base wait between failed background rounds.
+var SalvagePause = 5 * time.Second
+
+func cached(text string) (compiled, bool) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	c, ok := cache[hash(text)]
+	return c, ok
+}
+
+// Refill replaces broken or patched rules with cached compiles of their text.
+func Refill(rs *Ruleset) {
+	for i := range rs.Rules {
+		r := &rs.Rules[i]
+		if !r.Enabled || !(r.Broken || r.Patched) {
+			continue
+		}
+		if c, ok := cached(r.Text); ok {
+			apply(r, c)
+			r.Broken, r.Patched = false, false
+		}
+	}
 }

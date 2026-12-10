@@ -20,7 +20,7 @@ var CompileBudget = 6500 * time.Millisecond
 var MaxGapWait = 5 * time.Second
 
 // SalvageBudget is how long a slow compile keeps going in the background.
-var SalvageBudget = 30 * time.Second
+var SalvageBudget = 90 * time.Second
 
 // Engine holds every session.
 type Engine struct {

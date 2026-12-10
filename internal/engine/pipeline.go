@@ -19,6 +19,9 @@ func (s *Session) process(p *parked) model.Result {
 		// A rule that could not be compiled is skipped rather than failing the
 		// whole ruleset (422); on RULES_UPDATE it reuses the previous rule with
 		// the same id. The expected answer is always the ACK.
+		if p.compErr != nil {
+			rules.Refill(p.rs) // a background salvage may have finished meanwhile
+		}
 		if p.compErr != nil && ev.Type == model.RulesUpdate {
 			if still := rules.Patch(p.rs, s.ruleset); len(still) > 0 {
 				log.Printf("session %s seq %d: rules skipped %v", ev.SessionID, ev.Seq, still)
