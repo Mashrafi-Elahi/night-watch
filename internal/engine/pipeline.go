@@ -27,6 +27,7 @@ func (s *Session) process(p *parked) model.Result {
 			log.Printf("session %s seq %d: %v", ev.SessionID, ev.Seq, p.compErr)
 		}
 		s.ruleset = p.rs
+		s.rulesetSeq = ev.Seq
 		return model.Ack()
 	case ev.Type == model.AnalystVerdict:
 		s.verdict(ev)

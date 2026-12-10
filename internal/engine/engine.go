@@ -4,6 +4,8 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -13,6 +15,9 @@ import (
 
 // CompileBudget is how long a ruleset compile may take (inside the 8 s limit).
 var CompileBudget = 6500 * time.Millisecond
+
+// SalvageBudget is how long a slow compile keeps going in the background.
+var SalvageBudget = 30 * time.Second
 
 // Engine holds every session.
 type Engine struct {
@@ -62,9 +67,10 @@ type request struct {
 }
 
 type compileDone struct {
-	seq int64
-	rs  *rules.Ruleset
-	err error
+	seq     int64
+	rs      *rules.Ruleset
+	err     error
+	salvage map[string]rules.Rule // late results for the ruleset of seq
 }
 
 type parked struct {
@@ -109,6 +115,25 @@ type Session struct {
 	fraudPayees map[string]bool
 	history     []*model.Event
 	ruleset     *rules.Ruleset
+	rulesetSeq  int64
+}
+
+func (s *Session) applySalvage(cd compileDone) {
+	if cd.seq != s.rulesetSeq {
+		return
+	}
+	// Copy so evaluation never sees a half-updated slice.
+	rs := *s.ruleset
+	rs.Rules = append([]rules.Rule(nil), s.ruleset.Rules...)
+	for i := range rs.Rules {
+		r := &rs.Rules[i]
+		if nr, ok := cd.salvage[r.ID]; ok && (r.Broken || r.Patched) && r.Text == nr.Text {
+			nr.Priority, nr.Enabled = r.Priority, r.Enabled
+			*r = nr
+		}
+	}
+	s.ruleset = &rs
+	log.Printf("salvaged %d rules of seq %d", len(cd.salvage), cd.seq)
 }
 
 func newSession(start *model.Event) *Session {
@@ -143,6 +168,17 @@ func newSession(start *model.Event) *Session {
 	return s
 }
 
+// safeProcess turns a panic into a 500 for this event and keeps the night alive.
+func (s *Session) safeProcess(p *parked) (res model.Result) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("process panic seq %d: %v", p.ev.Seq, r)
+			res = model.Err(500, "INTERNAL")
+		}
+	}()
+	return s.process(p)
+}
+
 func (s *Session) loop() {
 	s.timer = time.NewTimer(time.Hour)
 	s.timer.Stop()
@@ -151,6 +187,10 @@ func (s *Session) loop() {
 		case req := <-s.inbox:
 			s.arrive(req)
 		case cd := <-s.compileCh:
+			if cd.salvage != nil {
+				s.applySalvage(cd)
+				break
+			}
 			if p, ok := s.parked[cd.seq]; ok {
 				p.ready, p.rs, p.compErr = true, cd.rs, cd.err
 			}
@@ -196,8 +236,29 @@ func (s *Session) arrive(req request) {
 		seq := ev.Seq
 		deadline := time.Now().Add(CompileBudget)
 		go func() {
-			rs, err := rules.Compile(raw, deadline)
+			var rs *rules.Ruleset
+			var err error
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("compile panic: %v", r)
+						rs, err = rules.Header(raw), fmt.Errorf("panic: %v", r)
+					}
+				}()
+				rs, err = rules.Compile(raw, deadline)
+			}()
+			var pend []rules.Pending
+			if err != nil {
+				pend = rules.BrokenRules(rs)
+			}
 			s.compileCh <- compileDone{seq: seq, rs: rs, err: err}
+			if len(pend) > 0 {
+				// Keep trying in the background; patch the live ruleset if it is still this one.
+				got := rules.Salvage(pend, SalvageBudget)
+				if len(got) > 0 {
+					s.compileCh <- compileDone{seq: seq, salvage: got}
+				}
+			}
 		}()
 	}
 	s.parked[ev.Seq] = p
@@ -211,7 +272,7 @@ func (s *Session) advance() {
 				break // waiting for its compile
 			}
 			delete(s.parked, s.next)
-			res := s.process(p)
+			res := s.safeProcess(p)
 			s.done[p.ev.Seq] = &done{canon: p.ev.Canon, result: res, ev: p.ev}
 			for _, w := range p.waiters {
 				w <- res

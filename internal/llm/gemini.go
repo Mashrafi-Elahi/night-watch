@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,7 +24,12 @@ func Models() []string {
 }
 
 // HedgeAfter is how long to wait on one model before racing the next one.
-var HedgeAfter = 2500 * time.Millisecond
+var HedgeAfter = 4200 * time.Millisecond
+
+var (
+	badMu sync.Mutex
+	bad   = map[string]time.Time{} // model|key -> skip until
+)
 
 // JSON races the models: the next one starts when the previous errors or is
 // slower than HedgeAfter. The first success wins.
@@ -35,12 +41,20 @@ func JSON(ctx context.Context, system, user string) (string, error) {
 		err error
 	}
 	type combo struct{ model, key string }
-	var models []combo
+	var models, skipped []combo
+	now := time.Now()
+	badMu.Lock()
 	for _, m := range Models() {
 		for _, k := range Keys() {
-			models = append(models, combo{m, k})
+			if now.Before(bad[m+"|"+k]) {
+				skipped = append(skipped, combo{m, k})
+			} else {
+				models = append(models, combo{m, k})
+			}
 		}
 	}
+	badMu.Unlock()
+	models = append(models, skipped...) // recently failed pairs go last
 	if len(models) == 0 {
 		return "", errors.New("no GEMINI_API_KEY")
 	}
@@ -58,6 +72,11 @@ func JSON(ctx context.Context, system, user string) (string, error) {
 			}
 			if err != nil {
 				err = fmt.Errorf("%s: %w", m, err)
+				if strings.Contains(err.Error(), " 429") || strings.Contains(err.Error(), " 404") {
+					badMu.Lock()
+					bad[m+"|"+key] = time.Now().Add(60 * time.Second)
+					badMu.Unlock()
+				}
 			}
 			ch <- res{out, err}
 		}()

@@ -25,6 +25,7 @@ type Rule struct {
 	Priority int64
 	Enabled  bool
 	Broken   bool // could not be compiled: skipped
+	Patched  bool // condition borrowed from the previous ruleset
 	Text     string
 	When     Cond
 	Decision string

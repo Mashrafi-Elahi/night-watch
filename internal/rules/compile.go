@@ -227,7 +227,7 @@ func compileTexts(rs *Ruleset, idx []int, deadline time.Time) map[string]compile
 
 // askChunks splits the rules into chunks of 3 and asks for them in parallel.
 func askChunks(ctx context.Context, rs *Ruleset, idx []int, feedback map[string]string) (map[string]llmRule, error) {
-	const size = 5
+	const size = 8
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	out := map[string]llmRule{}
@@ -521,7 +521,7 @@ func Patch(rs, prev *Ruleset) []string {
 					if o.StopKnown {
 						r.Stop = o.Stop
 					}
-					r.Broken, done = false, true
+					r.Broken, r.Patched, done = false, true, true
 					break
 				}
 			}
@@ -531,4 +531,44 @@ func Patch(rs, prev *Ruleset) []string {
 		}
 	}
 	return still
+}
+
+// Pending is a rule that still needs compiling after the deadline.
+type Pending struct{ ID, Text string }
+
+// BrokenRules lists the rules of rs that are broken or patched from an older ruleset.
+func BrokenRules(rs *Ruleset) []Pending {
+	var out []Pending
+	for _, r := range rs.Rules {
+		if r.Enabled && (r.Broken || r.Patched) {
+			out = append(out, Pending{r.ID, r.Text})
+		}
+	}
+	return out
+}
+
+// Salvage keeps compiling rules in the background (up to d) and returns the
+// compiled rules it managed, keyed by id. Results are also cached.
+func Salvage(ps []Pending, d time.Duration) map[string]Rule {
+	rs := &Ruleset{}
+	var idx []int
+	for i, p := range ps {
+		rs.Rules = append(rs.Rules, Rule{ID: p.ID, Text: p.Text, Enabled: true})
+		idx = append(idx, i)
+	}
+	got := compileTexts(rs, idx, time.Now().Add(d))
+	out := map[string]Rule{}
+	for _, p := range ps {
+		c, ok := got[p.ID]
+		if !ok {
+			continue
+		}
+		cacheMu.Lock()
+		cache[hash(p.Text)] = c
+		cacheMu.Unlock()
+		r := Rule{ID: p.ID, Text: p.Text, Enabled: true}
+		apply(&r, c)
+		out[p.ID] = r
+	}
+	return out
 }
