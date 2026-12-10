@@ -239,6 +239,15 @@ func (s *Session) arrive(req request) {
 		p.ready = false
 		seq := ev.Seq
 		deadline := time.Now().Add(CompileBudget)
+		// Events that already wait behind this ruleset must still be answered
+		// within 8 s, so the compile gets less time when they arrived earlier.
+		for q, w := range s.parked {
+			if q > ev.Seq {
+				if hard := w.arrived.Add(7200 * time.Millisecond); hard.Before(deadline) {
+					deadline = hard
+				}
+			}
+		}
 		go func() {
 			var rs *rules.Ruleset
 			var err error
